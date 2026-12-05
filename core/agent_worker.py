@@ -77,7 +77,7 @@ class AgentRunner:
         self,
         client: OllamaClient,
         tool_executor: ToolExecutor,
-        max_steps: int = 25,
+        max_steps: int | None = None,
     ) -> None:
         self.client = client
         self.tool_executor = tool_executor
@@ -109,7 +109,8 @@ class AgentRunner:
         use_native_tools = True
         last_text = ""
 
-        for step in range(1, self.max_steps + 1):
+        step = 1
+        while self.max_steps is None or step <= self.max_steps:
             if cancel.is_set():
                 return AgentRunOutcome(
                     final_text=last_text,
@@ -119,9 +120,12 @@ class AgentRunner:
                 )
 
             if cb.on_step_started:
-                cb.on_step_started(step, self.max_steps)
+                cb.on_step_started(step, self.max_steps or 0)
             if cb.on_status:
-                cb.on_status(f"Thinking with {model} (step {step}/{self.max_steps})...")
+                if self.max_steps is None:
+                    cb.on_status(f"Thinking with {model} (step {step})...")
+                else:
+                    cb.on_status(f"Thinking with {model} (step {step}/{self.max_steps})...")
 
             content_parts: list[str] = []
             thinking_parts: list[str] = []
@@ -283,12 +287,14 @@ class AgentRunner:
                         }
                     )
 
+            step += 1
+
         limit_note = (
             f"Reached maximum step limit ({self.max_steps}) before completing the task."
         )
         return AgentRunOutcome(
             final_text=last_text or limit_note,
-            steps_taken=self.max_steps,
+            steps_taken=self.max_steps or (step - 1),
             error=limit_note if not last_text else None,
             messages=messages,
         )

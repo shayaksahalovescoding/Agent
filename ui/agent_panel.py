@@ -493,7 +493,10 @@ class AgentPanel(QWidget):
         self._add_timeline_widget(lbl)
 
     def on_step_started(self, step: int, max_steps: int) -> None:
-        self.step_label.setText(f"Step {step}/{max_steps}")
+        if max_steps > 0:
+            self.step_label.setText(f"Step {step}/{max_steps}")
+        else:
+            self.step_label.setText(f"Step {step}")
         self._active_assistant_bubble = None
 
     def on_text_delta(self, delta: str) -> None:

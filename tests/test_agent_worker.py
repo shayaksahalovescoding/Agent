@@ -150,3 +150,36 @@ def test_agent_loop_falls_back_when_tools_not_supported(tmp_path: Path):
     assert client.calls[0]["tools"] is not None
     assert client.calls[1]["tools"] is None
     assert client.calls[2]["tools"] is None
+
+
+def test_agent_loop_supports_unlimited_steps_past_25(tmp_path: Path):
+    ps = PowerShellSession(tmp_path)
+    executor = ToolExecutor(tmp_path, ps)
+
+    turns = []
+    for i in range(30):
+        turns.append(
+            [
+                OllamaStreamChunk(
+                    tool_calls=[
+                        {
+                            "function": {
+                                "name": "create_file",
+                                "arguments": {"path": f"f_{i}.txt", "content": str(i)},
+                            }
+                        }
+                    ],
+                    done=True,
+                )
+            ]
+        )
+    turns.append([OllamaStreamChunk(content="Completed 30 tool steps.", done=True)])
+
+    client = FakeOllamaClient(turns)
+    runner = AgentRunner(client=client, tool_executor=executor)
+    outcome = runner.run("qwen2.5-coder:7b", "Create 30 files")
+
+    assert outcome.error is None
+    assert outcome.steps_taken == 31
+    assert outcome.final_text == "Completed 30 tool steps."
+    assert (tmp_path / "f_29.txt").read_text(encoding="utf-8") == "29"
