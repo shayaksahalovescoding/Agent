@@ -20,13 +20,20 @@ def test_main_window_initializes_and_loads_ollama_models(tmp_path: Path):
     assert win.model_combo.count() >= 1
     assert win.current_model_name() != ""
 
-    # Verify opening a file & diff tab works cleanly
-    sample = tmp_path / "hello.py"
+    # Verify opening a file updates tabs, breadcrumbs, and status bar language
+    sub = tmp_path / "tests"
+    sub.mkdir()
+    sample = sub / "hello.py"
     sample.write_text("print('hello')\n", encoding="utf-8")
     win.code_editor.open_file(str(sample))
     assert win.code_editor.tabs.count() == 1
+    assert "hello.py" in win.code_editor.breadcrumb_label.text()
+    assert "Python" in win.lang_label.text()
 
-    win.code_editor.open_diff("hello.py", "--- a/hello.py\n+++ b/hello.py\n@@ -1 +1 @@\n-print('hello')\n+print('hi')\n")
+    win.code_editor.open_diff(
+        "hello.py",
+        "--- a/hello.py\n+++ b/hello.py\n@@ -1 +1 @@\n-print('hello')\n+print('hi')\n",
+    )
     assert win.code_editor.tabs.count() == 2
 
     win.close()

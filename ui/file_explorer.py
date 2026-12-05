@@ -1,4 +1,4 @@
-"""Workspace File Explorer tree pane."""
+"""Antigravity-style Explorer sidebar with file-type icons."""
 
 from __future__ import annotations
 
@@ -6,9 +6,10 @@ from pathlib import Path
 import shutil
 
 from PySide6.QtCore import QDir, QModelIndex, Qt, Signal
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QFileIconProvider,
     QFileSystemModel,
     QFrame,
     QHBoxLayout,
@@ -22,11 +23,69 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ui.theme import BG_PANEL
+from ui.theme import BG_BASE, BORDER, TEXT_BRIGHT, TEXT_PRIMARY, TEXT_SECONDARY
+
+
+def _badge_icon(label: str, fg_hex: str, is_folder: bool = False) -> QIcon:
+    pix = QPixmap(16, 16)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    if is_folder:
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(fg_hex))
+        p.drawRoundedRect(1, 3, 6, 3, 1, 1)
+        p.drawRoundedRect(1, 5, 14, 9, 2, 2)
+    else:
+        p.setPen(QColor(fg_hex))
+        font = QFont("Segoe UI", 7, QFont.Weight.Bold)
+        p.setFont(font)
+        p.drawText(pix.rect(), Qt.AlignmentFlag.AlignCenter, label)
+    p.end()
+    return QIcon(pix)
+
+
+class _DevFileIconProvider(QFileIconProvider):
+    """Provides VS Code / Antigravity colored file-type badges in the Explorer tree."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._folder_icon = _badge_icon("", "#8A94A6", is_folder=True)
+        self._ext_icons = {
+            ".py": _badge_icon("PY", "#4EC9B0"),
+            ".js": _badge_icon("JS", "#F1E05A"),
+            ".ts": _badge_icon("TS", "#3794FF"),
+            ".tsx": _badge_icon("TX", "#3794FF"),
+            ".json": _badge_icon("{}", "#CBCB41"),
+            ".md": _badge_icon("M↓", "#519ABA"),
+            ".ps1": _badge_icon("PS", "#58A6FF"),
+            ".txt": _badge_icon("≡", "#9D9D9D"),
+            ".yml": _badge_icon("Y", "#A074C4"),
+            ".yaml": _badge_icon("Y", "#A074C4"),
+            ".toml": _badge_icon("T", "#9D9D9D"),
+            ".gitignore": _badge_icon("◆", "#F14C4C"),
+            ".html": _badge_icon("<>", "#E34C26"),
+            ".css": _badge_icon("#", "#563D7C"),
+        }
+        self._default_file = _badge_icon("□", "#9D9D9D")
+
+    def icon(self, arg):  # type: ignore[override]
+        if isinstance(arg, QFileIconProvider.IconType):
+            if arg == QFileIconProvider.IconType.Folder:
+                return self._folder_icon
+            return self._default_file
+        info = arg
+        if info.isDir():
+            return self._folder_icon
+        name = info.fileName().lower()
+        if name in self._ext_icons:
+            return self._ext_icons[name]
+        suffix = Path(name).suffix.lower()
+        return self._ext_icons.get(suffix, self._default_file)
 
 
 class FileExplorer(QWidget):
-    """Left-pane live workspace explorer with quick file actions."""
+    """Left-pane live workspace explorer matching Antigravity's Explorer sidebar."""
 
     file_opened = Signal(str)
     file_deleted = Signal(str)
@@ -39,32 +98,58 @@ class FileExplorer(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
+        # Top header: "Explorer" + subtle icon actions
         header = QFrame()
         header.setObjectName("PaneHeader")
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(10, 6, 8, 6)
-        header_layout.setSpacing(6)
+        header_layout.setContentsMargins(12, 6, 8, 6)
+        header_layout.setSpacing(2)
 
-        title = QLabel("EXPLORER")
-        title.setObjectName("SectionTitle")
+        title = QLabel("Explorer")
+        title.setStyleSheet(f"color: {TEXT_PRIMARY}; font-size: 12px; font-weight: 500;")
         header_layout.addWidget(title)
         header_layout.addStretch()
 
-        new_btn = QPushButton("+ File")
-        new_btn.setToolTip("Create new file in workspace")
+        new_btn = QPushButton("+")
+        new_btn.setFixedSize(24, 22)
+        new_btn.setToolTip("New File")
         new_btn.clicked.connect(lambda: self._create_new_file(self.workspace_root))
         header_layout.addWidget(new_btn)
 
+        folder_btn = QPushButton("📁")
+        folder_btn.setFixedSize(24, 22)
+        folder_btn.setToolTip("New Folder")
+        folder_btn.clicked.connect(lambda: self._create_new_folder(self.workspace_root))
+        header_layout.addWidget(folder_btn)
+
         refresh_btn = QPushButton("↻")
-        refresh_btn.setFixedWidth(28)
-        refresh_btn.setToolTip("Refresh file tree")
+        refresh_btn.setFixedSize(24, 22)
+        refresh_btn.setToolTip("Refresh Explorer")
         refresh_btn.clicked.connect(self.refresh)
         header_layout.addWidget(refresh_btn)
 
         layout.addWidget(header)
 
+        # Workspace banner row ("▾ AGENT")
+        ws_strip = QFrame()
+        ws_strip.setStyleSheet(
+            f"QFrame {{ background-color: {BG_BASE}; border-bottom: 1px solid {BORDER}; }}"
+        )
+        ws_layout = QHBoxLayout(ws_strip)
+        ws_layout.setContentsMargins(8, 4, 8, 4)
+        self.ws_title = QLabel("▾  AGENT")
+        self.ws_title.setStyleSheet(
+            f"color: {TEXT_BRIGHT}; font-size: 11px; font-weight: 700; letter-spacing: 0.5px;"
+        )
+        ws_layout.addWidget(self.ws_title)
+        ws_layout.addStretch()
+        layout.addWidget(ws_strip)
+
         self.model = QFileSystemModel(self)
-        self.model.setFilter(QDir.Filter.AllDirs | QDir.Filter.Files | QDir.Filter.NoDotAndDotDot)
+        self.model.setIconProvider(_DevFileIconProvider())
+        self.model.setFilter(
+            QDir.Filter.AllDirs | QDir.Filter.Files | QDir.Filter.NoDotAndDotDot
+        )
 
         self.tree = QTreeView()
         self.tree.setModel(self.model)
@@ -72,19 +157,21 @@ class FileExplorer(QWidget):
         for col in (1, 2, 3):
             self.tree.hideColumn(col)
         self.tree.setAnimated(True)
-        self.tree.setIndentation(16)
+        self.tree.setIndentation(14)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._show_context_menu)
         self.tree.doubleClicked.connect(self._on_double_click)
-        self.tree.setStyleSheet(f"QTreeView {{ background-color: {BG_PANEL}; }}")
+        self.tree.clicked.connect(self._on_single_click)
         layout.addWidget(self.tree, 1)
 
         self.set_workspace(self.workspace_root)
 
     def set_workspace(self, workspace_root: str) -> None:
-        resolved = str(Path(workspace_root).resolve())
-        self.workspace_root = resolved
-        idx = self.model.setRootPath(resolved)
+        resolved = Path(workspace_root).resolve()
+        self.workspace_root = str(resolved)
+        name = (resolved.name or str(resolved)).upper()
+        self.ws_title.setText(f"▾  {name}")
+        idx = self.model.setRootPath(self.workspace_root)
         self.tree.setRootIndex(idx)
 
     def refresh(self) -> None:
@@ -92,6 +179,11 @@ class FileExplorer(QWidget):
         self.model.setRootPath("")
         idx = self.model.setRootPath(self.workspace_root)
         self.tree.setRootIndex(idx)
+
+    def _on_single_click(self, index: QModelIndex) -> None:
+        path = self.model.filePath(index)
+        if path and Path(path).is_file():
+            self.file_opened.emit(path)
 
     def _on_double_click(self, index: QModelIndex) -> None:
         path = self.model.filePath(index)

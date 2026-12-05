@@ -1,8 +1,8 @@
-"""Live PowerShell terminal pane with streaming output and manual input."""
+"""Antigravity-style bottom PowerShell terminal drawer."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QThread, Qt, Signal
+from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QFrame,
@@ -18,12 +18,12 @@ from PySide6.QtWidgets import (
 from core.powershell_session import PowerShellResult, PowerShellSession
 from ui.theme import (
     ACCENT_BLUE,
-    ACCENT_GREEN,
+    ACCENT_GREEN_SOLID,
     ACCENT_RED,
-    BG_INPUT,
+    BG_BASE,
     BORDER,
     FONT_MONO,
-    TEXT_MUTED,
+    TEXT_BRIGHT,
     TEXT_PRIMARY,
     TEXT_SECONDARY,
 )
@@ -49,9 +49,10 @@ class _ManualPowerShellWorker(QThread):
 
 
 class TerminalPanel(QWidget):
-    """Center-bottom PowerShell console showing agent and manual command runs."""
+    """Collapsible bottom PowerShell console matching VS Code / Antigravity drawer."""
 
     workspace_refresh_needed = Signal()
+    close_requested = Signal()
 
     def __init__(self, ps_session: PowerShellSession, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -66,20 +67,34 @@ class TerminalPanel(QWidget):
         header = QFrame()
         header.setObjectName("PaneHeader")
         h_layout = QHBoxLayout(header)
-        h_layout.setContentsMargins(10, 5, 10, 5)
-        h_layout.setSpacing(8)
+        h_layout.setContentsMargins(12, 4, 8, 4)
+        h_layout.setSpacing(12)
 
-        title = QLabel("POWERSHELL")
-        title.setObjectName("SectionTitle")
-        h_layout.addWidget(title)
+        tab_lbl = QLabel("TERMINAL")
+        tab_lbl.setStyleSheet(
+            f"color: {TEXT_BRIGHT}; font-size: 11px; font-weight: 600; "
+            f"border-bottom: 1px solid {ACCENT_BLUE}; padding-bottom: 2px;"
+        )
+        h_layout.addWidget(tab_lbl)
+
+        ps_badge = QLabel("powershell")
+        ps_badge.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
+        h_layout.addWidget(ps_badge)
 
         self.cwd_label = QLabel(self.ps_session.cwd)
-        self.cwd_label.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 12px;")
+        self.cwd_label.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
         h_layout.addWidget(self.cwd_label, 1)
 
         clear_btn = QPushButton("Clear")
         clear_btn.clicked.connect(self.clear_output)
         h_layout.addWidget(clear_btn)
+
+        close_btn = QPushButton("✕")
+        close_btn.setFixedSize(22, 22)
+        close_btn.setToolTip("Hide Terminal Panel")
+        close_btn.clicked.connect(self.close_requested.emit)
+        h_layout.addWidget(close_btn)
+
         layout.addWidget(header)
 
         self.output = QPlainTextEdit()
@@ -88,17 +103,17 @@ class TerminalPanel(QWidget):
         font.setStyleHint(QFont.StyleHint.Monospace)
         self.output.setFont(font)
         self.output.setStyleSheet(
-            f"QPlainTextEdit {{ background-color: {BG_INPUT}; color: {TEXT_PRIMARY}; "
-            f"border: none; font-family: {FONT_MONO}; padding: 6px; }}"
+            f"QPlainTextEdit {{ background-color: {BG_BASE}; color: {TEXT_PRIMARY}; "
+            f"border: none; font-family: {FONT_MONO}; padding: 6px 10px; }}"
         )
         layout.addWidget(self.output, 1)
 
         input_bar = QFrame()
         input_bar.setStyleSheet(
-            f"QFrame {{ background-color: {BG_INPUT}; border-top: 1px solid {BORDER}; }}"
+            f"QFrame {{ background-color: {BG_BASE}; border-top: 1px solid {BORDER}; }}"
         )
         in_layout = QHBoxLayout(input_bar)
-        in_layout.setContentsMargins(8, 5, 8, 5)
+        in_layout.setContentsMargins(10, 4, 10, 4)
         in_layout.setSpacing(6)
 
         prompt_lbl = QLabel("PS>")
@@ -109,11 +124,14 @@ class TerminalPanel(QWidget):
 
         self.cmd_input = QLineEdit()
         self.cmd_input.setPlaceholderText("Run a PowerShell command...")
-        self.cmd_input.setStyleSheet(f"QLineEdit {{ font-family: {FONT_MONO}; }}")
+        self.cmd_input.setStyleSheet(
+            f"QLineEdit {{ background-color: {BG_BASE}; border: none; font-family: {FONT_MONO}; }}"
+        )
         self.cmd_input.returnPressed.connect(self._run_manual_command)
         in_layout.addWidget(self.cmd_input, 1)
 
         self.run_btn = QPushButton("Run")
+        self.run_btn.setObjectName("SubtleButton")
         self.run_btn.clicked.connect(self._run_manual_command)
         in_layout.addWidget(self.run_btn)
 
@@ -145,7 +163,7 @@ class TerminalPanel(QWidget):
     def append_command(self, command: str, cwd: str) -> None:
         self.update_cwd(cwd)
         self._append_text(f"\nPS {cwd}> ", ACCENT_BLUE, bold=True)
-        self._append_text(f"{command.strip()}\n", TEXT_PRIMARY, bold=True)
+        self._append_text(f"{command.strip()}\n", TEXT_BRIGHT, bold=True)
 
     def append_stdout(self, chunk: str) -> None:
         self._append_text(chunk, TEXT_PRIMARY)
@@ -154,7 +172,7 @@ class TerminalPanel(QWidget):
         self._append_text(chunk, ACCENT_RED)
 
     def append_exit_code(self, exit_code: int, elapsed: float | None = None) -> None:
-        color = ACCENT_GREEN if exit_code == 0 else ACCENT_RED
+        color = ACCENT_GREEN_SOLID if exit_code == 0 else ACCENT_RED
         suffix = f" ({elapsed:.2f}s)" if elapsed is not None else ""
         self._append_text(f"[exit {exit_code}{suffix}]\n", color)
 

@@ -1,19 +1,20 @@
-"""Main 3-pane Antigravity-style PySide6 IDE Window."""
+"""Main Antigravity-style PySide6 IDE Window matching VS Code / Antigravity layout."""
 
 from __future__ import annotations
 
 from pathlib import Path
-import sys
+import subprocess
 from typing import Any
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
-    QComboBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenuBar,
     QMessageBox,
     QPushButton,
     QSplitter,
@@ -33,16 +34,34 @@ from ui.theme import (
     ACCENT_AMBER,
     ACCENT_AMBER_BG,
     ACCENT_BLUE,
-    ACCENT_GREEN,
     ACCENT_GREEN_BG,
+    ACCENT_GREEN_SOLID,
     ACCENT_RED,
+    BG_BASE,
+    BORDER,
     TEXT_PRIMARY,
     TEXT_SECONDARY,
 )
 
 
+def _detect_git_branch(workspace: str) -> str:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", workspace, "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode == 0:
+            return proc.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
 class MainWindow(QMainWindow):
-    """Antigravity-inspired 3-pane IDE powered by `ollama list` models."""
+    """Antigravity IDE window powered by `ollama list` models."""
 
     def __init__(self, initial_workspace: str, script_path: str) -> None:
         super().__init__()
@@ -57,8 +76,8 @@ class MainWindow(QMainWindow):
         self._active_worker: AgentWorker | None = None
         self._models: list[OllamaModelInfo] = []
 
-        self.setWindowTitle("Antigravity Ollama — Local Coding Agent")
-        self.resize(1460, 900)
+        self.setWindowTitle(f"{Path(self.workspace_root).name} - Antigravity Ollama")
+        self.resize(1500, 920)
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -66,110 +85,290 @@ class MainWindow(QMainWindow):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        root_layout.addWidget(self._build_top_bar())
+        # Top Antigravity title/menu strip
+        root_layout.addWidget(self._build_top_strip())
 
-        # 3-pane IDE splitter
-        main_split = QSplitter(Qt.Orientation.Horizontal)
+        # Body: Activity Bar + 3-Pane Splitter
+        body = QWidget()
+        body_layout = QHBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(0)
+
+        body_layout.addWidget(self._build_activity_bar())
+
+        self.main_split = QSplitter(Qt.Orientation.Horizontal)
 
         self.file_explorer = FileExplorer(self.workspace_root)
-        main_split.addWidget(self.file_explorer)
+        self.main_split.addWidget(self.file_explorer)
 
-        center_split = QSplitter(Qt.Orientation.Vertical)
-        self.code_editor = CodeEditorTabs()
+        self.center_split = QSplitter(Qt.Orientation.Vertical)
+        self.code_editor = CodeEditorTabs(self.workspace_root)
         self.terminal_panel = TerminalPanel(self.ps_session)
-        center_split.addWidget(self.code_editor)
-        center_split.addWidget(self.terminal_panel)
-        center_split.setSizes([560, 280])
-        main_split.addWidget(center_split)
+        self.center_split.addWidget(self.code_editor)
+        self.center_split.addWidget(self.terminal_panel)
+        self.center_split.setSizes([610, 240])
+        self.main_split.addWidget(self.center_split)
 
         self.agent_panel = AgentPanel()
-        main_split.addWidget(self.agent_panel)
-        main_split.setSizes([240, 760, 460])
+        self.main_split.addWidget(self.agent_panel)
+        self.main_split.setSizes([240, 770, 440])
 
-        root_layout.addWidget(main_split, 1)
+        body_layout.addWidget(self.main_split, 1)
+        root_layout.addWidget(body, 1)
+
+        # Bottom Status Bar
+        root_layout.addWidget(self._build_status_bar())
 
         self._wire_signals()
         self.refresh_models()
+        self._update_git_branch()
 
-    def _build_top_bar(self) -> QFrame:
-        bar = QFrame()
-        bar.setObjectName("TopBar")
-        layout = QHBoxLayout(bar)
-        layout.setContentsMargins(12, 8, 12, 8)
-        layout.setSpacing(10)
+    @property
+    def model_combo(self):
+        """Expose the inline composer model dropdown for convenience & tests."""
+        return self.agent_panel.model_combo
 
-        brand = QLabel("ANTIGRAVITY // OLLAMA")
-        brand.setStyleSheet(
-            f"color: {ACCENT_BLUE}; font-weight: 700; font-size: 13px; letter-spacing: 0.9px;"
+    def _build_top_strip(self) -> QFrame:
+        strip = QFrame()
+        strip.setObjectName("TitleStrip")
+        strip.setFixedHeight(34)
+        layout = QHBoxLayout(strip)
+        layout.setContentsMargins(10, 0, 10, 0)
+        layout.setSpacing(8)
+
+        # Compact Antigravity mark
+        logo = QLabel("▲")
+        logo.setStyleSheet(f"color: {ACCENT_BLUE}; font-size: 13px; font-weight: 700;")
+        layout.addWidget(logo)
+
+        menubar = QMenuBar()
+        menubar.setStyleSheet("QMenuBar { border: none; padding: 0px; }")
+        file_menu = menubar.addMenu("File")
+        open_folder_act = QAction("Open Folder...", self)
+        open_folder_act.triggered.connect(self._choose_workspace)
+        file_menu.addAction(open_folder_act)
+
+        save_act = QAction("Save (Ctrl+S)", self)
+        save_act.triggered.connect(lambda: self.code_editor.save_current_tab())
+        file_menu.addAction(save_act)
+
+        file_menu.addSeparator()
+        exit_act = QAction("Exit", self)
+        exit_act.triggered.connect(self.close)
+        file_menu.addAction(exit_act)
+
+        view_menu = menubar.addMenu("View")
+        tog_exp_act = QAction("Toggle Explorer", self)
+        tog_exp_act.triggered.connect(self._toggle_explorer)
+        view_menu.addAction(tog_exp_act)
+
+        tog_term_act = QAction("Toggle Terminal", self)
+        tog_term_act.triggered.connect(self._toggle_terminal)
+        view_menu.addAction(tog_term_act)
+
+        tog_agent_act = QAction("Toggle Agent Panel", self)
+        tog_agent_act.triggered.connect(self._toggle_agent)
+        view_menu.addAction(tog_agent_act)
+
+        term_menu = menubar.addMenu("Terminal")
+        clear_term_act = QAction("Clear PowerShell Output", self)
+        clear_term_act.triggered.connect(lambda: self.terminal_panel.clear_output())
+        term_menu.addAction(clear_term_act)
+
+        help_menu = menubar.addMenu("Help")
+        refresh_act = QAction("Refresh `ollama list` Models", self)
+        refresh_act.triggered.connect(self.refresh_models)
+        help_menu.addAction(refresh_act)
+
+        layout.addWidget(menubar)
+        layout.addStretch()
+
+        self.title_context_lbl = QLabel(
+            f"{Path(self.workspace_root).name} - Antigravity Ollama"
         )
-        layout.addWidget(brand)
+        self.title_context_lbl.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 12px;")
+        layout.addWidget(self.title_context_lbl)
 
-        self.workspace_label = QLabel(self.workspace_root)
-        self.workspace_label.setStyleSheet(
-            f"color: {TEXT_SECONDARY}; font-size: 12px; padding-left: 8px;"
-        )
-        layout.addWidget(self.workspace_label, 1)
+        layout.addStretch()
 
-        open_ws_btn = QPushButton("Open Folder")
-        open_ws_btn.clicked.connect(self._choose_workspace)
-        layout.addWidget(open_ws_btn)
+        # Layout toggle buttons matching top-right of screenshot
+        self.exp_toggle_btn = QPushButton("◧")
+        self.exp_toggle_btn.setFixedSize(26, 24)
+        self.exp_toggle_btn.setToolTip("Toggle Primary Side Bar (Explorer)")
+        self.exp_toggle_btn.clicked.connect(self._toggle_explorer)
+        layout.addWidget(self.exp_toggle_btn)
 
-        self.ollama_dot = QLabel("●")
-        self.ollama_dot.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 12px;")
-        layout.addWidget(self.ollama_dot)
+        self.term_toggle_btn = QPushButton("⬓")
+        self.term_toggle_btn.setFixedSize(26, 24)
+        self.term_toggle_btn.setToolTip("Toggle Bottom Panel (PowerShell)")
+        self.term_toggle_btn.clicked.connect(self._toggle_terminal)
+        layout.addWidget(self.term_toggle_btn)
 
-        model_lbl = QLabel("Model:")
-        model_lbl.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 12px;")
-        layout.addWidget(model_lbl)
-
-        self.model_combo = QComboBox()
-        self.model_combo.setMinimumWidth(250)
-        layout.addWidget(self.model_combo)
-
-        refresh_models_btn = QPushButton("↻")
-        refresh_models_btn.setFixedWidth(30)
-        refresh_models_btn.setToolTip("Refresh models from `ollama list`")
-        refresh_models_btn.clicked.connect(self.refresh_models)
-        layout.addWidget(refresh_models_btn)
+        self.agent_toggle_btn = QPushButton("◨")
+        self.agent_toggle_btn.setFixedSize(26, 24)
+        self.agent_toggle_btn.setToolTip("Toggle Secondary Side Bar (Agent)")
+        self.agent_toggle_btn.clicked.connect(self._toggle_agent)
+        layout.addWidget(self.agent_toggle_btn)
 
         elevated = is_admin()
-        priv_badge = QLabel("ADMIN" if elevated else "STANDARD")
         if elevated:
-            priv_badge.setStyleSheet(
-                f"background-color: {ACCENT_GREEN_BG}; color: {ACCENT_GREEN}; "
-                "padding: 3px 8px; border-radius: 10px; font-size: 11px; font-weight: 700;"
+            admin_lbl = QLabel("ADMIN")
+            admin_lbl.setStyleSheet(
+                f"background-color: {ACCENT_GREEN_BG}; color: {ACCENT_GREEN_SOLID}; "
+                "padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700;"
             )
+            layout.addWidget(admin_lbl)
         else:
-            priv_badge.setStyleSheet(
-                f"background-color: {ACCENT_AMBER_BG}; color: {ACCENT_AMBER}; "
-                "padding: 3px 8px; border-radius: 10px; font-size: 11px; font-weight: 700;"
-            )
-        layout.addWidget(priv_badge)
-
-        if not elevated:
             admin_btn = QPushButton("Run as Admin")
-            admin_btn.setObjectName("AdminButton")
-            admin_btn.setToolTip(
-                "Relaunch with Windows UAC Administrator privileges for highest-authority PowerShell"
+            admin_btn.setToolTip("Relaunch elevated via Windows UAC for Admin PowerShell")
+            admin_btn.setStyleSheet(
+                f"QPushButton {{ background-color: {ACCENT_AMBER_BG}; color: {ACCENT_AMBER}; "
+                f"border: 1px solid {ACCENT_AMBER}; border-radius: 4px; padding: 2px 8px; "
+                "font-size: 11px; font-weight: 600; }}"
             )
             admin_btn.clicked.connect(self._relaunch_elevated)
             layout.addWidget(admin_btn)
 
-        new_chat_btn = QPushButton("New Chat")
-        new_chat_btn.clicked.connect(self._new_chat)
-        layout.addWidget(new_chat_btn)
+        return strip
+
+    def _build_activity_bar(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("ActivityBar")
+        bar.setFixedWidth(44)
+        layout = QVBoxLayout(bar)
+        layout.setContentsMargins(0, 6, 0, 8)
+        layout.setSpacing(2)
+
+        self.act_explorer = QPushButton("❐")
+        self.act_explorer.setObjectName("ActivityBtn")
+        self.act_explorer.setProperty("active", "true")
+        self.act_explorer.setToolTip("Explorer")
+        self.act_explorer.clicked.connect(self._toggle_explorer)
+        layout.addWidget(self.act_explorer)
+
+        self.act_terminal = QPushButton(">_")
+        self.act_terminal.setObjectName("ActivityBtn")
+        self.act_terminal.setProperty("active", "true")
+        self.act_terminal.setToolTip("PowerShell Terminal")
+        self.act_terminal.clicked.connect(self._toggle_terminal)
+        layout.addWidget(self.act_terminal)
+
+        self.act_agent = QPushButton("✦")
+        self.act_agent.setObjectName("ActivityBtn")
+        self.act_agent.setProperty("active", "true")
+        self.act_agent.setToolTip("Ollama Coding Agent")
+        self.act_agent.clicked.connect(self._toggle_agent)
+        layout.addWidget(self.act_agent)
+
+        layout.addStretch()
+
+        open_btn = QPushButton("📂")
+        open_btn.setObjectName("ActivityBtn")
+        open_btn.setToolTip("Open Workspace Folder")
+        open_btn.clicked.connect(self._choose_workspace)
+        layout.addWidget(open_btn)
+
+        return bar
+
+    def _build_status_bar(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("StatusBar")
+        bar.setFixedHeight(24)
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(10, 0, 12, 0)
+        layout.setSpacing(14)
+
+        self.branch_label = QLabel("⎇ master")
+        self.branch_label.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
+        layout.addWidget(self.branch_label)
+
+        self.ollama_status_label = QLabel("● Ollama")
+        self.ollama_status_label.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
+        layout.addWidget(self.ollama_status_label)
+
+        priv_text = "🛡 Admin" if is_admin() else "🛡 Standard"
+        priv_lbl = QLabel(priv_text)
+        priv_lbl.setStyleSheet(
+            f"color: {ACCENT_GREEN_SOLID if is_admin() else ACCENT_AMBER}; font-size: 11px;"
+        )
+        layout.addWidget(priv_lbl)
+
+        layout.addStretch()
+
+        self.cursor_label = QLabel("Ln 1, Col 1")
+        self.cursor_label.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
+        layout.addWidget(self.cursor_label)
+
+        for text in ("Spaces: 4", "UTF-8", "CRLF"):
+            lbl = QLabel(text)
+            lbl.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
+            layout.addWidget(lbl)
+
+        self.lang_label = QLabel("{ } Plain Text")
+        self.lang_label.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
+        layout.addWidget(self.lang_label)
+
+        brand_lbl = QLabel("Antigravity")
+        brand_lbl.setStyleSheet(f"color: {TEXT_PRIMARY}; font-size: 11px; font-weight: 600;")
+        layout.addWidget(brand_lbl)
 
         return bar
 
     def _wire_signals(self) -> None:
         self.file_explorer.file_opened.connect(self.code_editor.open_file)
         self.file_explorer.file_deleted.connect(self.code_editor.close_if_open)
+        self.code_editor.active_file_changed.connect(self._on_active_file_changed)
+        self.code_editor.cursor_changed.connect(
+            lambda ln, col: self.cursor_label.setText(f"Ln {ln}, Col {col}")
+        )
         self.terminal_panel.workspace_refresh_needed.connect(self.file_explorer.refresh)
+        self.terminal_panel.close_requested.connect(self._toggle_terminal)
 
         self.agent_panel.prompt_submitted.connect(self._start_agent_run)
         self.agent_panel.stop_requested.connect(self._stop_agent_run)
+        self.agent_panel.new_chat_requested.connect(self._new_chat)
+        self.agent_panel.refresh_models_requested.connect(self.refresh_models)
+        self.agent_panel.close_requested.connect(self._toggle_agent)
         self.agent_panel.open_file_requested.connect(self.code_editor.open_file)
         self.agent_panel.open_diff_requested.connect(self.code_editor.open_diff)
+
+    def _set_activity_active(self, btn: QPushButton, active: bool) -> None:
+        btn.setProperty("active", "true" if active else "false")
+        btn.style().unpolish(btn)
+        btn.style().polish(btn)
+
+    def _toggle_explorer(self) -> None:
+        visible = not self.file_explorer.isVisible()
+        self.file_explorer.setVisible(visible)
+        self._set_activity_active(self.act_explorer, visible)
+
+    def _toggle_terminal(self) -> None:
+        visible = not self.terminal_panel.isVisible()
+        self.terminal_panel.setVisible(visible)
+        self._set_activity_active(self.act_terminal, visible)
+
+    def _toggle_agent(self) -> None:
+        visible = not self.agent_panel.isVisible()
+        self.agent_panel.setVisible(visible)
+        self._set_activity_active(self.act_agent, visible)
+
+    def _on_active_file_changed(self, filename: str, language: str) -> None:
+        ws_name = Path(self.workspace_root).name
+        if filename:
+            title = f"{ws_name} - Antigravity Ollama - {filename}"
+        else:
+            title = f"{ws_name} - Antigravity Ollama"
+        self.setWindowTitle(title)
+        self.title_context_lbl.setText(title)
+        self.lang_label.setText(f"{{ }} {language}")
+
+    def _update_git_branch(self) -> None:
+        branch = _detect_git_branch(self.workspace_root)
+        if branch:
+            self.branch_label.setText(f"⎇ {branch}")
+            self.branch_label.setVisible(True)
+        else:
+            self.branch_label.setVisible(False)
 
     def refresh_models(self) -> None:
         previous = self.current_model_name()
@@ -178,17 +377,20 @@ class MainWindow(QMainWindow):
             models = self.ollama_client.list_models(include_embeddings=False)
             self._models = models
             online = self.ollama_client.is_server_running()
-            self.ollama_dot.setStyleSheet(
-                f"color: {ACCENT_GREEN if online else ACCENT_AMBER}; font-size: 12px;"
-            )
-            self.ollama_dot.setToolTip(
-                "Ollama server online" if online else "Loaded via `ollama list` CLI"
-            )
+            if online:
+                self.ollama_status_label.setText(f"● Ollama ({len(models)} models)")
+                self.ollama_status_label.setStyleSheet(
+                    f"color: {ACCENT_GREEN_SOLID}; font-size: 11px;"
+                )
+            else:
+                self.ollama_status_label.setText(f"● CLI list ({len(models)})")
+                self.ollama_status_label.setStyleSheet(
+                    f"color: {ACCENT_AMBER}; font-size: 11px;"
+                )
 
             for m in models:
                 self.model_combo.addItem(m.display_label, userData=m.name)
 
-            # Restore previous selection or prefer a coder model by default
             target = previous or self._pick_default_model(models)
             if target:
                 idx = self.model_combo.findData(target)
@@ -196,8 +398,9 @@ class MainWindow(QMainWindow):
                     self.model_combo.setCurrentIndex(idx)
         except OllamaError as exc:
             self._models = []
-            self.ollama_dot.setStyleSheet(f"color: {ACCENT_RED}; font-size: 12px;")
-            self.ollama_dot.setToolTip(str(exc))
+            self.ollama_status_label.setText("● Ollama offline")
+            self.ollama_status_label.setStyleSheet(f"color: {ACCENT_RED}; font-size: 11px;")
+            self.ollama_status_label.setToolTip(str(exc))
             self.model_combo.addItem("Ollama unavailable (click ↻)", userData="")
 
     @staticmethod
@@ -218,16 +421,22 @@ class MainWindow(QMainWindow):
 
     def _choose_workspace(self) -> None:
         if self._active_worker is not None:
-            QMessageBox.information(self, "Agent Running", "Stop the agent before switching workspaces.")
+            QMessageBox.information(
+                self, "Agent Running", "Stop the agent before switching workspaces."
+            )
             return
-        folder = QFileDialog.getExistingDirectory(self, "Select Workspace Folder", self.workspace_root)
+        folder = QFileDialog.getExistingDirectory(
+            self, "Select Workspace Folder", self.workspace_root
+        )
         if not folder:
             return
         self.workspace_root = str(Path(folder).resolve())
-        self.workspace_label.setText(self.workspace_root)
         self.tool_executor.set_workspace_root(self.workspace_root)
         self.file_explorer.set_workspace(self.workspace_root)
+        self.code_editor.set_workspace(self.workspace_root)
         self.terminal_panel.update_cwd(self.ps_session.cwd)
+        self._on_active_file_changed("", "Plain Text")
+        self._update_git_branch()
 
     def _relaunch_elevated(self) -> None:
         if self._active_worker is not None:
@@ -274,13 +483,19 @@ class MainWindow(QMainWindow):
         worker.assistant_final.connect(self.agent_panel.on_assistant_final)
         worker.tool_started.connect(self.agent_panel.on_tool_started)
         worker.tool_finished.connect(self._on_tool_finished)
-        worker.ps_command.connect(self.terminal_panel.append_command)
+        worker.ps_command.connect(self._on_ps_command_started)
         worker.ps_stdout.connect(self.terminal_panel.append_stdout)
         worker.ps_stderr.connect(self.terminal_panel.append_stderr)
         worker.run_finished.connect(self._on_run_finished)
 
         self._active_worker = worker
         worker.start()
+
+    def _on_ps_command_started(self, command: str, cwd: str) -> None:
+        if not self.terminal_panel.isVisible():
+            self.terminal_panel.setVisible(True)
+            self._set_activity_active(self.act_terminal, True)
+        self.terminal_panel.append_command(command, cwd)
 
     def _stop_agent_run(self) -> None:
         if self._active_worker is not None:
@@ -318,7 +533,7 @@ class MainWindow(QMainWindow):
         elif outcome.cancelled:
             self.agent_panel.status_label.setText("Cancelled")
         else:
-            self.agent_panel.status_label.setText("Ready")
+            self.agent_panel.status_label.setText("")
 
     def closeEvent(self, event) -> None:
         if self._active_worker is not None:
